@@ -1,4 +1,4 @@
-<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow"><style>:root{color-scheme:light}body{margin:0;font:14px system-ui}img{max-width:100%}[hidden]{display:none!important}</style></head><body><!-- 202612131052 -->
+<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow"><style>:root{color-scheme:light}body{margin:0;font:14px system-ui}img{max-width:100%}[hidden]{display:none!important}</style></head><body><!-- 202612131114 -->
 <title>持ち駒検討ボード</title>
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Zen+Kaku+Gothic+New:wght@400;500;700&family=Roboto+Mono:wght@400;500;700&display=swap">
@@ -227,7 +227,7 @@ const FBCONF={
   messagingSenderId:'39499958848',
   appId:'1:39499958848:web:1a8ba8004dc4611c1cada5'
 };
-const LS='mochigoma-board-v1';
+const LS='mochigoma-board-v2';
 const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const $=s=>document.querySelector(s);
 const uid=p=>p+Math.random().toString(36).slice(2,9);
@@ -272,8 +272,8 @@ function showBanner(msg){ const b=$('#banner'); b.textContent=msg; b.hidden=!msg
 function syncLabel(){
   const el=$('#sync');
   if(S.mode==='loading') el.textContent='読み込み中…';
-  else if(S.mode==='shared') el.innerHTML=(dirty.size||writing.size)?'保存中…':fbOn?'<b>みんなの案と同期中</b>・変更は専用リンクを持つ全員に反映されます':'<b>共有中</b>・変更はこのページを開いた全員に反映されます';
-  else el.innerHTML=window.claude?'<b>この端末だけに保存</b>（共有の保存先につながっていません）':'<b>この端末だけに保存</b>・専用リンクから開くと、みんなの案と同期します';
+  else if(S.mode==='shared') el.innerHTML=(dirty.size||writing.size)?'保存中…':fbOn?'<b>みんなの案と同期中</b>・変更はこのページを開いた全員に反映されます':'<b>共有中</b>・変更はこのページを開いた全員に反映されます';
+  else el.innerHTML=window.claude?'<b>この端末だけに保存</b>（共有の保存先につながっていません）':'<b>この端末だけに保存</b>・保存先につながると、みんなの案と同期します';
 }
 
 /* ---------- 変更の入口 ---------- */
@@ -296,20 +296,13 @@ function newPlan(from,keepCells,name){
 /* ---------- 書き出し・読み込み ---------- */
 const b64d=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
 function b64e(bytes){ let t=''; for(let i=0;i<bytes.length;i+=0x8000) t+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000)); return btoa(t); }
-/* ---------- 専用リンクでの同期（GitHub版。鍵は # の後ろに付き、サーバーには送られない。中身は端末で暗号にしてから送る） ---------- */
+/* ---------- 同期（GitHub版。2026-12-13 から誰でも見て編集できる。保存場所と鍵は公開） ---------- */
+const PUBLIC={room:'7a20738d53e598cf48b990e1',key:'jc1Zwmqw6XujzF4/8A9RW1H0cn4Dgt2z2vBpKsU1Pwk='};
 const canSync=()=>!window.claude&&!!(window.crypto&&crypto.subtle);
-function getSync(){ try{ const v=JSON.parse(localStorage.getItem(LS+'-sync')||'null'); return v&&v.room&&v.key?v:null; }catch(e){ return null; } }
-function syncLink(){ const v=getSync(); return v?location.origin+location.pathname+'#k='+v.room+'.'+v.key.replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,''):''; }
-/* 専用リンクで開いたら鍵をこの端末に覚え、アドレス欄からは消す */
-function takeLink(){
-  if(!location.hash.startsWith('#k=')) return null;
-  const m=location.hash.match(/^#k=([0-9a-f]{24})\.([A-Za-z0-9_-]{43})$/);
-  try{ history.replaceState(null,'',location.pathname+location.search); }catch(e){}
-  if(!m){ showBanner('専用リンクが途中で切れているようです。リンク全体をもう一度開いてください。'); return null; }
-  const v={room:m[1],key:m[2].replace(/-/g,'+').replace(/_/g,'/')+'='};
-  try{ localStorage.setItem(LS+'-sync',JSON.stringify(v)); }catch(e){}
-  return v;
-}
+const getSync=()=>PUBLIC;
+/* 一度同期した案の番号。ほかの端末で消された案を、この端末の控えから復活させないため */
+function syncedIds(){ try{ return new Set(JSON.parse(localStorage.getItem(LS+'-synced')||'[]')); }catch(e){ return new Set(); } }
+function saveSynced(ids){ try{ localStorage.setItem(LS+'-synced',JSON.stringify(ids)); }catch(e){} }
 let fbUnsub=null;
 async function fbConnect(sync){
   const [app,auth,fs]=await Promise.all([
@@ -320,7 +313,7 @@ async function fbConnect(sync){
   await auth.signInAnonymously(auth.getAuth(a));
   const fdb=fs.getFirestore(a), ref=fs.doc(fdb,'events','mg-'+sync.room,'state','board');
   const k=await crypto.subtle.importKey('raw',b64d(sync.key),'AES-GCM',false,['encrypt','decrypt']);
-  const seen={};
+  const seen={}, known=syncedIds();
   remote={
     set:async(id,b)=>{ const iv=crypto.getRandomValues(new Uint8Array(12)); const ct=new Uint8Array(await crypto.subtle.encrypt({name:'AES-GCM',iv},k,new TextEncoder().encode(JSON.stringify(b))));
       const v={c:b64e(ct),iv:b64e(iv),at:Date.now()}; seen[id]=v.iv;
@@ -333,8 +326,8 @@ async function fbConnect(sync){
       for(const id of Object.keys(rp)){ const v=rp[id]; if(!v||deleted.has(id)) continue; if(seen[id]===v.iv&&S.plans.has(id)) continue; if(dirty.has(id)||writing.has(id)){ continue; }
         try{ const pt=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64d(v.iv)},k,b64d(v.c)); const q=parseImport(new TextDecoder().decode(pt)); const o=JSON.parse(new TextDecoder().decode(pt)); q.id=id; q.order=+o.order||0; q.updatedAt=+o.updatedAt||0; S.plans.set(id,normalize(q)); seen[id]=v.iv; }catch(e){} }
       for(const id of [...deleted]) if(!rp[id]) deleted.delete(id);
-      for(const id of [...S.plans.keys()]){ if(rp[id]||dirty.has(id)||writing.has(id)) continue; if(seen[id]){ S.plans.delete(id); delete seen[id]; } else if(!S.readonly){ save(S.plans.get(id)); } }
-      fbOn=true; S.mode='shared'; saveLocal(); pickCur();
+      for(const id of [...S.plans.keys()]){ if(rp[id]||dirty.has(id)||writing.has(id)) continue; if(seen[id]||known.has(id)){ S.plans.delete(id); delete seen[id]; known.delete(id); } else if(!S.readonly){ save(S.plans.get(id)); } }
+      fbOn=true; S.mode='shared'; saveLocal(); if(!snap.metadata.hasPendingWrites) saveSynced(Object.keys(rp)); pickCur();
       render.fromRemote=true; render(); render.fromRemote=false;
       if(first){ first=false; resolve(); }
     },err=>{ fbOn=false; S.mode='local'; showBanner('同期の保存先につながらなくなりました。いまはこの端末だけに保存しています。'); syncLabel(); if(first){ first=false; reject(err); } });
@@ -365,8 +358,6 @@ function addPlan(p,id){
 function renderPanel(p){
   if(!S.panel) return '';
   const err=S.panelErr?`<div class="err">${esc(S.panelErr)}</div>`:'';
-  if(S.panel==='link') return `<div class="panel"><div><b>専用リンク</b></div><div class="note">このリンクを開いた人は、全部の案を見て書き換えられます。先生の名前が入っているので、国語科の先生だけに送ってください。</div>
-    <div class="row"><input type="text" id="link-box" readonly aria-label="専用リンク" style="flex:1;min-width:0"><button class="primary" data-act="link-copy">コピー</button><button data-act="panel-close">閉じる</button></div></div>`;
   if(S.panel==='export'&&p) return `<div class="panel"><div><b>「${esc(p.name)}」を書き出す</b></div><div class="note">下の文字列を校内チャットなどで送ると、相手は「読み込む」で同じ案を開けます。先生の名前が入っているので、送り先に気をつけてください。</div>
     <textarea id="export-box" readonly aria-label="書き出した文字列"></textarea>
     <div class="row"><button class="primary" data-act="export-copy">コピー</button>${window.claude?'':'<button data-act="export-file">ファイルで保存</button>'}<button data-act="panel-close">閉じる</button></div></div>`;
@@ -390,11 +381,11 @@ function renderPlanbar(){
     else if(S.confirmDel) html+=`<span class="row"><span class="note">「${esc(p.name)}」を削除しますか？</span><button class="danger" data-act="del-ok">削除する</button><button data-act="del-no">やめる</button></span>`;
     else html+=`<span class="row"><button data-act="dup">この案を複製</button><button data-act="dup-empty">割り当てを空にして複製</button><button class="ghost" data-act="rename">名前を変える</button><button class="ghost" data-act="del">削除</button></span>`;
   }
-  if(!S.readonly) html+=`<span class="row">${p?'<button data-act="export">書き出す</button>':''}<button data-act="import">読み込む</button>${canSync()&&fbOn?'<button data-act="link">専用リンクを送る</button><button class="ghost" data-act="sync-off">同期を切る</button>':''}</span>`;
+  if(!S.readonly) html+=`<span class="row">${p?'<button data-act="export">書き出す</button>':''}<button data-act="import">読み込む</button></span>`;
   html+=renderPanel(p);
   el.innerHTML=html;
   if(S.panel==='export'&&p){ const b=$('#export-box'); if(b) b.value=exportCode(p); }
-  if(S.panel==='link'){ const i=$('#link-box'); if(i) i.value=syncLink(); }
+
   if(S.renaming){ const i=$('#rename-input'); if(i){ i.focus(); i.select(); } }
 }
 
@@ -502,7 +493,7 @@ function render(){
   const v=$('#view'); const p=cur();
   document.querySelectorAll('#tabs button').forEach(b=>b.setAttribute('aria-selected',b.dataset.tab===S.tab));
   if(S.mode==='loading'){ v.innerHTML='<div class="empty" style="margin-top:14px">案を読み込んでいます…</div>'; return; }
-  if(!p){ v.innerHTML=`<div class="empty" style="margin-top:14px"><div><b>まだ案がありません。</b></div><div class="note">授業の一覧（学年・組・科目・単位数）が入ったひな形から始められます。先生は「先生・授業の設定」で追加します。${canSync()?'<br>国語科のみんなの案を見るには、送られてきた専用リンクから開いてください。':''}</div>${S.readonly?'':`<div class="row" style="justify-content:center"><button class="primary" data-act="first">ひな形から最初の案を作る</button></div>`}</div>`; return; }
+  if(!p){ v.innerHTML=`<div class="empty" style="margin-top:14px"><div><b>まだ案がありません。</b></div><div class="note">授業の一覧（学年・組・科目・単位数）が入ったひな形から始められます。先生は「先生・授業の設定」で追加します。</div>${S.readonly?'':`<div class="row" style="justify-content:center"><button class="primary" data-act="first">ひな形から最初の案を作る</button></div>`}</div>`; return; }
   const sx=v.querySelector('.scroller')?.scrollLeft||0;
   v.innerHTML=S.tab==='assign'?renderAssign(p):S.tab==='compare'?renderCompare():renderSetup(p);
   const sc=v.querySelector('.scroller'); if(sc&&S.tab==='assign') sc.scrollLeft=sx;
@@ -563,16 +554,13 @@ document.addEventListener('click',e=>{
     case 'del-no': S.confirmDel=false; render(); break;
     case 'del-ok': { S.confirmDel=false; const id=p.id; removePlan(id); const rest=sortedPlans(); S.cur=rest[0]?rest[0].id:null; S.undo=[]; remember(); render(); toast('案を削除しました'); break; }
     case 'undo': undo(); break;
-    case 'export': case 'import': case 'link': S.panel=S.panel===act?null:act; S.panelErr=''; render(); break;
+    case 'export': case 'import': S.panel=S.panel===act?null:act; S.panelErr=''; render(); break;
     case 'panel-close': S.panel=null; S.panelErr=''; render(); break;
     case 'export-copy': { const box=$('#export-box'); const ok=()=>toast('コピーしました。チャットなどに貼り付けて送れます'); const fb=()=>{ box.focus(); box.select(); toast('選択しました。コピーしてください'); };
       try{ navigator.clipboard.writeText(box.value).then(ok,fb); }catch(err){ fb(); } break; }
     case 'export-file': { const blob=new Blob([exportCode(p)],{type:'text/plain'}); const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='持ち駒_'+p.name.replace(/[\\/:*?"<>|]/g,'_')+'.txt'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),2000); break; }
     case 'import-ok': { try{ const np=parseImport($('#import-box').value); addPlan(np); S.panel=null; S.panelErr=''; render(); toast('「'+np.name+'」を読み込みました'); }
       catch(err){ S.panelErr='読み込めませんでした。文字列が途中で切れていないか確かめてください。'; const keep=$('#import-box').value; render(); const b2=$('#import-box'); if(b2) b2.value=keep; } break; }
-    case 'link-copy': { const box=$('#link-box'); const fb=()=>{ box.focus(); box.select(); toast('選択しました。コピーしてください'); };
-      try{ navigator.clipboard.writeText(box.value).then(()=>toast('専用リンクをコピーしました'),fb); }catch(err){ fb(); } break; }
-    case 'sync-off': { try{ localStorage.removeItem(LS+'-sync'); }catch(e){} if(fbUnsub) fbUnsub(); fbUnsub=null; fbOn=false; remote=null; S.mode='local'; S.panel=null; saveLocal(); render(); toast('同期を切りました。もう一度つなぐには専用リンクから開きます'); break; }
     case 'copy': { const text=tsv(p); const done=()=>toast('表をコピーしました。スプレッドシートに貼り付けられます');
       const fallback=()=>{ const a=$('#copyarea'); a.innerHTML='<div class="note">コピーできなかったので、下を選んでコピーしてください。</div><textarea class="copybox" id="copybox" readonly></textarea>'; const tx=$('#copybox'); tx.value=text; tx.focus(); tx.select(); };
       try{ navigator.clipboard.writeText(text).then(done,fallback); }catch(err){ fallback(); } break; }
@@ -613,7 +601,7 @@ function startLocal(){
 async function start(){
   render();
   let got=null; try{ got=window.claude&&window.claude.use?await window.claude.use('db'):null; }catch(e){ got=null; }
-  if(!got){ startLocal(); const sync=canSync()&&(takeLink()||getSync()); if(sync) startSync(sync); return; }
+  if(!got){ startLocal(); if(canSync()){ if(!S.plans.size) showBanner('みんなの案を読み込んでいます…'); startSync(getSync()); } return; }
   db=got; remote={set:(id,b)=>db.doc('plans/'+id).set(b),del:id=>db.doc('plans/'+id).delete()};
   try{ const user=await window.claude.use('user'); const can=user?await user.can('data.write'):null; if(can===false){ S.readonly=true; showBanner('この画面は見るだけの設定です。割り当てを変えるには、共有の設定で「投稿者」以上にしてもらってください。'); } }catch(e){}
   let first=true;
@@ -627,7 +615,6 @@ async function start(){
     render.fromRemote=true; render(); render.fromRemote=false;
   },err=>{ clearTimeout(slow); if(S.mode==='loading') startLocal(); showBanner('共有の保存先につながらなくなりました。ページを開き直してください。'); });
 }
-window.addEventListener('hashchange',()=>{ if(location.hash.startsWith('#k=')) location.reload(); });
 start();
 </script>
 
